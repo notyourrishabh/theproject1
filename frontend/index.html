@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Document &amp; File Organizer</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Smart Document &amp; File Organizer</h1>
+        <p class="subtitle">Add your documents or scan a folder — headings, importance, and your role are learned automatically without editing your files.</p>
+      </div>
+      <div class="row">
+        <span id="loadingPill" class="loading-pill" style="display:none;">Scanning...</span>
+        <div class="readonly-pill">Read-Only Mode: Original files are never edited</div>
+      </div>
+    </header>
+
+    <div id="statusBar" class="status-bar"></div>
+
+    <!-- Effortless Document Input -->
+    <section class="card">
+      <div id="dropZone" class="drop-zone">
+        <div class="drop-zone-content">
+          <strong>Drop your documents here</strong>
+          <span class="muted">or choose files directly — headings and role rules are learned automatically</span>
+        </div>
+        <div class="row">
+          <input id="filePickerInput" type="file" multiple hidden />
+          <button id="chooseFilesBtn" type="button" class="primary">Add Documents</button>
+          <button id="clearAddedBtn" type="button" style="display:none;">Back to Folder Scan</button>
+        </div>
+      </div>
+
+      <div id="quickLocations" class="quick-pills" style="margin-top:14px;"></div>
+
+      <div class="row">
+        <input id="folderInput" type="text" class="grow" placeholder="Enter or pick a folder path (press Enter to scan)..." />
+        <button id="browseBtn" type="button">Browse Folder</button>
+        <button id="scanBtn" type="button">Scan Folder</button>
+        <button id="advancedSettingsBtn" type="button">Advanced Settings</button>
+      </div>
+
+      <div class="row" style="justify-content:space-between; margin-top:10px;">
+        <label class="row muted" style="cursor:pointer;">
+          <input type="checkbox" id="recursiveToggle" />
+          Include subfolders
+        </label>
+        <span class="muted">Works automatically for any role — no manual role setup required.</span>
+      </div>
+
+      <div id="browserBox" class="browser-box" style="display:none;">
+        <div class="row" style="justify-content:space-between;">
+          <strong id="browserCurrentPath" class="muted"></strong>
+          <button id="browserUpBtn" type="button" class="small">Up One Folder</button>
+        </div>
+        <div id="folderList" class="folder-list"></div>
+      </div>
+    </section>
+
+    <!-- Auto-Learned Role Banner -->
+    <section id="learnedRoleBanner" class="card learned-banner" style="display:none;">
+      <div class="row" style="justify-content:space-between; align-items:flex-start;">
+        <div>
+          <div id="learnedRoleTitle" class="learned-title"></div>
+          <div id="learnedRoleDesc" class="muted"></div>
+        </div>
+        <div id="learnedKeywordsBox" class="chips" style="margin-bottom:0;"></div>
+      </div>
+    </section>
+
+    <!-- Lawyer Case Character Sketches (auto-shown for legal cases) -->
+    <section id="characterSketchesSection" class="card" style="display:none;">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Case Character Sketches</h2>
+          <div class="muted">Read-only summary of people, roles, and key mentions extracted from your case files</div>
+        </div>
+        <button id="toggleSketchesBtn" type="button" class="small">Collapse</button>
+      </div>
+      <div id="characterSketchesGrid" class="sketches-grid"></div>
+    </section>
+
+    <!-- Collapsible Advanced Settings (hidden by default) -->
+    <section id="advancedSection" class="card" style="display:none;">
+      <div class="card-header">
+        <h2 class="card-title">Advanced Settings — Auto-Learned Keywords</h2>
+        <div class="row">
+          <button id="relearnBtn" type="button" class="small">Re-Learn from Documents</button>
+          <button id="saveSettingsBtn" type="button" class="small">Save Rules</button>
+        </div>
+      </div>
+      <div id="tiersGrid" class="tiers-grid"></div>
+    </section>
+
+    <!-- Organized Collapsible Grouped View -->
+    <section class="card">
+      <div class="card-header">
+        <div class="row">
+          <button id="toggleAllGroupsBtn" type="button" class="small">Collapse All</button>
+        </div>
+        <div class="row">
+          <button id="downloadJsonBtn" type="button">Download JSON</button>
+          <button id="saveIndexBtn" type="button" class="primary">Save organized-index.json</button>
+        </div>
+      </div>
+
+      <div id="summaryGrid" class="summary-grid"></div>
+
+      <div class="row" style="justify-content:space-between; margin-bottom:14px;">
+        <div id="filterTabs" class="filter-tabs"></div>
+        <input id="searchInput" type="text" placeholder="Search heading, concept, character, or keyword..." style="min-width:250px;" />
+      </div>
+
+      <div id="groupedResults" class="grouped-results"></div>
+    </section>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
