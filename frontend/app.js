@@ -1,6 +1,13 @@
 "use strict";
 
 const MAX_READ_BYTES = 1024 * 1024;
+const TIER_ORDER = ["high", "medium", "low", "unclassified"];
+const TIER_LABELS = {
+  high: "High Importance",
+  medium: "Medium Importance",
+  low: "Low Importance",
+  unclassified: "Unclassified",
+};
 
 const state = {
   role: "auto",
@@ -16,9 +23,17 @@ const state = {
   overrides: {},
   excludedPaths: [],
   indexData: null,
+  sketchesOpen: true,
+  openGroups: {
+    high: true,
+    medium: true,
+    low: true,
+    unclassified: false,
+  },
 };
 
 const els = {
+  loadingPill: document.getElementById("loadingPill"),
   statusBar: document.getElementById("statusBar"),
   dropZone: document.getElementById("dropZone"),
   filePickerInput: document.getElementById("filePickerInput"),
@@ -39,13 +54,17 @@ const els = {
   learnedRoleTitle: document.getElementById("learnedRoleTitle"),
   learnedRoleDesc: document.getElementById("learnedRoleDesc"),
   learnedKeywordsBox: document.getElementById("learnedKeywordsBox"),
+  characterSketchesSection: document.getElementById("characterSketchesSection"),
+  characterSketchesGrid: document.getElementById("characterSketchesGrid"),
+  toggleSketchesBtn: document.getElementById("toggleSketchesBtn"),
   tiersGrid: document.getElementById("tiersGrid"),
   relearnBtn: document.getElementById("relearnBtn"),
   saveSettingsBtn: document.getElementById("saveSettingsBtn"),
+  toggleAllGroupsBtn: document.getElementById("toggleAllGroupsBtn"),
   summaryGrid: document.getElementById("summaryGrid"),
   filterTabs: document.getElementById("filterTabs"),
   searchInput: document.getElementById("searchInput"),
-  resultsBody: document.getElementById("resultsBody"),
+  groupedResults: document.getElementById("groupedResults"),
   downloadJsonBtn: document.getElementById("downloadJsonBtn"),
   saveIndexBtn: document.getElementById("saveIndexBtn"),
 };
@@ -57,6 +76,10 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function setLoading(isLoading) {
+  els.loadingPill.style.display = isLoading ? "inline-block" : "none";
 }
 
 function showStatus(message, isError = false) {
@@ -83,7 +106,7 @@ function cloneTiers(tiers) {
 }
 
 function formatBytes(bytes) {
-  if (bytes === null || bytes === undefined) return "—";
+  if (bytes === null || bytes === undefined) return "Folder";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -121,6 +144,47 @@ function renderLearnedRoleBanner() {
   els.learnedKeywordsBox.innerHTML = learned.length
     ? learned.map((kw) => `<span class="chip">Learned: ${escapeHtml(kw)}</span>`).join("")
     : '<span class="muted">Matched existing role profile</span>';
+}
+
+function renderCharacterSketches() {
+  const sketches = state.indexData && Array.isArray(state.indexData.characterSketches)
+    ? state.indexData.characterSketches
+    : [];
+
+  if (sketches.length === 0) {
+    els.characterSketchesSection.style.display = "none";
+    return;
+  }
+
+  els.characterSketchesSection.style.display = "block";
+  els.characterSketchesGrid.style.display = state.sketchesOpen ? "grid" : "none";
+  els.toggleSketchesBtn.textContent = state.sketchesOpen ? "Collapse" : "Expand";
+
+  els.characterSketchesGrid.innerHTML = sketches
+    .map((person) => {
+      const factsHtml = person.facts && person.facts.length
+        ? `<ul class="sketch-facts">${person.facts.map((fact) => `<li>${escapeHtml(fact)}</li>`).join("")}</ul>`
+        : '<div class="muted" style="margin-top:6px;">Mentioned in case files.</div>';
+
+      const sourcesHtml = (person.sources || [])
+        .map((src) => `<span class="kw-tag">${escapeHtml(src)}</span>`)
+        .join("");
+
+      return `
+        <div class="sketch-card">
+          <div class="sketch-header">
+            <div>
+              <div class="sketch-name">👤 ${escapeHtml(person.name)}</div>
+              <div class="muted">${person.mentions} mention(s)</div>
+            </div>
+            <span class="sketch-role">${escapeHtml(person.role)}</span>
+          </div>
+          ${factsHtml}
+          <div>${sourcesHtml}</div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderTiers() {
@@ -260,89 +324,140 @@ function renderSummaryAndFilters() {
   els.filterTabs.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.filterTier = btn.dataset.filter;
+      if (state.filterTier !== "all") {
+        state.openGroups[state.filterTier] = true;
+      }
       renderSummaryAndFilters();
-      renderResults();
+      renderGroupedResults();
     });
   });
 }
 
-function renderResults() {
+function itemMatchesQuery(item, query) {
+  if (!query) return true;
+  const kwText = item.matchedKeywords.map((m) => m.keyword).join(" ").toLowerCase();
+  const headingText = (item.generatedHeading || "").toLowerCase();
+  const conceptText = (item.conceptSubheading || "").toLowerCase();
+  const charText = (item.mentionedCharacters || []).join(" ").toLowerCase();
+  return (
+    headingText.includes(query) ||
+    conceptText.includes(query) ||
+    charText.includes(query) ||
+    item.relativePath.toLowerCase().includes(query) ||
+    kwText.includes(query)
+  );
+}
+
+function renderItemRow(item, excludedSet) {
+  const isExcluded = excludedSet.has(item.relativePath);
+  const reasons = item.matchedKeywords.length
+    ? item.matchedKeywords
+        .map((m) => `<span class="kw-tag">${escapeHtml(m.keyword)} (${escapeHtml(m.sources.join("+"))})</span>`)
+        .join("")
+    : "";
+
+  const overrideVal = item.manualOverride || "auto";
+  const icon = item.type === "directory" ? "📁" : "📄";
+  const modified = new Date(item.modifiedAt).toLocaleDateString();
+  const heading = item.generatedHeading || item.name;
+  const sourceLabel = item.headingSource === "content" ? "Heading scanned from document" : "From name";
+
+  const conceptBadge = item.conceptSubheading
+    ? `<div><span class="concept-subheading">Working on: ${escapeHtml(item.conceptSubheading)}</span></div>`
+    : "";
+
+  const charBadges = item.mentionedCharacters && item.mentionedCharacters.length
+    ? `<div>${item.mentionedCharacters.map((c) => `<span class="char-tag">👤 ${escapeHtml(c)}</span>`).join("")}</div>`
+    : "";
+
+  return `
+    <div class="doc-row ${isExcluded ? "excluded" : ""}">
+      <div class="doc-main">
+        <input type="checkbox" style="margin-top:4px;" data-exclude-path="${escapeHtml(item.relativePath)}" ${isExcluded ? "" : "checked"} title="Include in organized index" />
+        <div>
+          <div class="doc-heading">${icon} ${escapeHtml(heading)}</div>
+          ${conceptBadge}
+          ${charBadges}
+          <div class="muted">${escapeHtml(item.relativePath)} · ${escapeHtml(sourceLabel)} · ${formatBytes(item.sizeBytes)} · ${escapeHtml(modified)}</div>
+          ${reasons ? `<div>${reasons}</div>` : ""}
+        </div>
+      </div>
+      <div class="doc-controls">
+        <span class="muted">${item.manualOverride ? "Manual" : `Score: ${item.score}`}</span>
+        <select data-override-path="${escapeHtml(item.relativePath)}">
+          <option value="auto" ${overrideVal === "auto" ? "selected" : ""}>Auto (${escapeHtml(item.autoImportance)})</option>
+          <option value="high" ${overrideVal === "high" ? "selected" : ""}>High</option>
+          <option value="medium" ${overrideVal === "medium" ? "selected" : ""}>Medium</option>
+          <option value="low" ${overrideVal === "low" ? "selected" : ""}>Low</option>
+          <option value="unclassified" ${overrideVal === "unclassified" ? "selected" : ""}>Unclassified</option>
+        </select>
+      </div>
+    </div>
+  `;
+}
+
+function updateToggleAllButtonLabel() {
+  const anyOpen = TIER_ORDER.some((tier) => state.openGroups[tier]);
+  els.toggleAllGroupsBtn.textContent = anyOpen ? "Collapse All" : "Expand All";
+}
+
+function renderGroupedResults() {
   if (!state.indexData) {
-    els.resultsBody.innerHTML = '<tr><td colspan="7" class="muted">Add documents or scan a folder to get started.</td></tr>';
+    els.groupedResults.innerHTML = '<div class="muted">Add documents or scan a folder to get started.</div>';
     return;
   }
 
   const excludedSet = new Set(state.excludedPaths);
   const query = state.searchQuery.trim().toLowerCase();
+  const tiersToShow = state.filterTier === "all" ? TIER_ORDER : [state.filterTier];
 
-  const filtered = state.indexData.items.filter((item) => {
-    if (state.filterTier !== "all" && item.importance !== state.filterTier) {
-      return false;
-    }
-    if (!query) return true;
-    const kwText = item.matchedKeywords.map((m) => m.keyword).join(" ").toLowerCase();
-    const headingText = (item.generatedHeading || "").toLowerCase();
-    return (
-      headingText.includes(query) ||
-      item.relativePath.toLowerCase().includes(query) ||
-      kwText.includes(query)
-    );
-  });
+  const sectionsHtml = tiersToShow
+    .map((tier) => {
+      const groupItems = (state.indexData.groupedByImportance[tier] || []).filter((item) =>
+        itemMatchesQuery(item, query)
+      );
 
-  if (filtered.length === 0) {
-    els.resultsBody.innerHTML = '<tr><td colspan="7" class="muted">No items match the current filter.</td></tr>';
-    return;
-  }
+      if (groupItems.length === 0 && state.filterTier === "all") {
+        return "";
+      }
 
-  els.resultsBody.innerHTML = filtered
-    .map((item) => {
-      const isExcluded = excludedSet.has(item.relativePath);
-      const reasons = item.matchedKeywords.length
-        ? item.matchedKeywords
-            .map((m) => `<span class="kw-tag">${escapeHtml(m.keyword)} (${escapeHtml(m.sources.join("+"))})</span>`)
-            .join("")
-        : '<span class="muted">No keyword match</span>';
-
-      const overrideVal = item.manualOverride || "auto";
-      const icon = item.type === "directory" ? "📁" : "📄";
-      const modified = new Date(item.modifiedAt).toLocaleDateString();
-      const heading = item.generatedHeading || item.name;
-      const sourceLabel = item.headingSource === "content" ? "Heading scanned from document" : "From name";
+      const isOpen = query ? true : Boolean(state.openGroups[tier]);
+      const bodyHtml = groupItems.length
+        ? groupItems.map((item) => renderItemRow(item, excludedSet)).join("")
+        : '<div class="doc-row muted">No items in this group match your search.</div>';
 
       return `
-        <tr class="${isExcluded ? "excluded" : ""}">
-          <td>
-            <input type="checkbox" data-exclude-path="${escapeHtml(item.relativePath)}" ${isExcluded ? "" : "checked"} title="Include in organized index" />
-          </td>
-          <td>
-            <strong>${icon} ${escapeHtml(heading)}</strong>
-            <div class="muted">${escapeHtml(item.relativePath)} · ${escapeHtml(sourceLabel)}</div>
-          </td>
-          <td>${escapeHtml(item.type)}</td>
-          <td>
-            <span class="badge ${escapeHtml(item.importance)}">${escapeHtml(item.importance)}</span>
-            <div class="muted">${item.manualOverride ? "Manual" : `Score: ${item.score}`}</div>
-          </td>
-          <td>
-            <select data-override-path="${escapeHtml(item.relativePath)}">
-              <option value="auto" ${overrideVal === "auto" ? "selected" : ""}>Auto (${escapeHtml(item.autoImportance)})</option>
-              <option value="high" ${overrideVal === "high" ? "selected" : ""}>High</option>
-              <option value="medium" ${overrideVal === "medium" ? "selected" : ""}>Medium</option>
-              <option value="low" ${overrideVal === "low" ? "selected" : ""}>Low</option>
-              <option value="unclassified" ${overrideVal === "unclassified" ? "selected" : ""}>Unclassified</option>
-            </select>
-          </td>
-          <td>${reasons}</td>
-          <td>
-            <div>${formatBytes(item.sizeBytes)}</div>
-            <div class="muted">${escapeHtml(modified)}</div>
-          </td>
-        </tr>
+        <details class="tier-group ${escapeHtml(tier)}" data-tier-group="${escapeHtml(tier)}" ${isOpen ? "open" : ""}>
+          <summary class="tier-group-summary">
+            <div class="row">
+              <span class="tier-chevron">▶</span>
+              <span class="badge ${escapeHtml(tier)}">${escapeHtml(TIER_LABELS[tier])}</span>
+              <span>${groupItems.length} item(s)</span>
+            </div>
+            <span class="muted">${isOpen ? "Click to collapse" : "Click to expand"}</span>
+          </summary>
+          <div class="group-items">${bodyHtml}</div>
+        </details>
       `;
     })
+    .filter(Boolean)
     .join("");
 
-  els.resultsBody.querySelectorAll("[data-override-path]").forEach((select) => {
+  els.groupedResults.innerHTML = sectionsHtml || '<div class="muted">No items match the current filter.</div>';
+  updateToggleAllButtonLabel();
+
+  els.groupedResults.querySelectorAll("[data-tier-group]").forEach((detailsEl) => {
+    detailsEl.addEventListener("toggle", () => {
+      state.openGroups[detailsEl.dataset.tierGroup] = detailsEl.open;
+      const hint = detailsEl.querySelector(".tier-group-summary .muted");
+      if (hint) {
+        hint.textContent = detailsEl.open ? "Click to collapse" : "Click to expand";
+      }
+      updateToggleAllButtonLabel();
+    });
+  });
+
+  els.groupedResults.querySelectorAll("[data-override-path]").forEach((select) => {
     select.addEventListener("change", () => {
       const relPath = select.dataset.overridePath;
       if (select.value === "auto") {
@@ -354,7 +469,7 @@ function renderResults() {
     });
   });
 
-  els.resultsBody.querySelectorAll("[data-exclude-path]").forEach((checkbox) => {
+  els.groupedResults.querySelectorAll("[data-exclude-path]").forEach((checkbox) => {
     checkbox.addEventListener("change", () => {
       const relPath = checkbox.dataset.excludePath;
       const set = new Set(state.excludedPaths);
@@ -364,7 +479,7 @@ function renderResults() {
         set.add(relPath);
       }
       state.excludedPaths = Array.from(set);
-      renderResults();
+      renderGroupedResults();
     });
   });
 }
@@ -377,9 +492,10 @@ function applyIndexResponse(data, sourceDescription) {
     state.tiers = cloneTiers(state.detectedRole.tiers);
   }
   renderLearnedRoleBanner();
+  renderCharacterSketches();
   renderTiers();
   renderSummaryAndFilters();
-  renderResults();
+  renderGroupedResults();
   showStatus(`Organized ${data.totalItems} item(s) from ${sourceDescription} (read-only).`);
 }
 
@@ -414,6 +530,7 @@ async function runScan() {
   state.recursive = els.recursiveToggle.checked;
   els.clearAddedBtn.style.display = "none";
 
+  setLoading(true);
   try {
     const data = await api("/api/scan", {
       method: "POST",
@@ -433,6 +550,8 @@ async function runScan() {
     applyIndexResponse(data, data.directory);
   } catch (err) {
     showStatus(err.message, true);
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -440,6 +559,7 @@ async function analyzeAddedFiles(fileList) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
 
+  setLoading(true);
   try {
     const prepared = await Promise.all(
       files.map(async (file) => ({
@@ -458,11 +578,13 @@ async function analyzeAddedFiles(fileList) {
     await runAddedFilesAnalysis();
   } catch (err) {
     showStatus(err.message, true);
+    setLoading(false);
   }
 }
 
 async function runAddedFilesAnalysis() {
   if (state.addedFiles.length === 0) return;
+  setLoading(true);
   try {
     const data = await api("/api/analyze-files", {
       method: "POST",
@@ -480,6 +602,8 @@ async function runAddedFilesAnalysis() {
     applyIndexResponse(data, "your added documents");
   } catch (err) {
     showStatus(err.message, true);
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -492,6 +616,7 @@ function refreshActiveSource() {
 }
 
 async function init() {
+  setLoading(true);
   try {
     const initData = await api("/api/init");
     state.overrides = initData.savedSettings.overrides || {};
@@ -517,6 +642,8 @@ async function init() {
     await runScan();
   } catch (err) {
     showStatus(`Initialization error: ${err.message}`, true);
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -549,6 +676,14 @@ els.dropZone.addEventListener("drop", (event) => {
   analyzeAddedFiles(event.dataTransfer.files);
 });
 
+els.folderInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    state.useCustomTiers = false;
+    runScan();
+  }
+});
+
 els.scanBtn.addEventListener("click", () => {
   state.useCustomTiers = false;
   runScan();
@@ -560,9 +695,28 @@ els.advancedSettingsBtn.addEventListener("click", () => {
   els.advancedSection.style.display = isHidden ? "block" : "none";
   els.advancedSettingsBtn.textContent = isHidden ? "Hide Advanced Settings" : "Advanced Settings";
 });
+
+els.toggleSketchesBtn.addEventListener("click", () => {
+  state.sketchesOpen = !state.sketchesOpen;
+  renderCharacterSketches();
+});
+
+els.toggleAllGroupsBtn.addEventListener("click", () => {
+  const anyOpen = TIER_ORDER.some((tier) => state.openGroups[tier]);
+  const nextState = !anyOpen;
+  for (const tier of TIER_ORDER) {
+    state.openGroups[tier] = nextState;
+  }
+  renderGroupedResults();
+});
+
+let searchTimer = null;
 els.searchInput.addEventListener("input", () => {
-  state.searchQuery = els.searchInput.value;
-  renderResults();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.searchQuery = els.searchInput.value;
+    renderGroupedResults();
+  }, 120);
 });
 
 els.relearnBtn.addEventListener("click", () => {

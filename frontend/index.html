@@ -11,14 +11,17 @@
     <header>
       <div>
         <h1>Smart Document &amp; File Organizer</h1>
-        <p class="subtitle">Just add your documents or scan a folder — headings, importance, and your role are learned automatically without editing your files.</p>
+        <p class="subtitle">Add your documents or scan a folder — headings, importance, and your role are learned automatically without editing your files.</p>
       </div>
-      <div class="readonly-pill">Read-Only Mode: Original files are never edited</div>
+      <div class="row">
+        <span id="loadingPill" class="loading-pill" style="display:none;">Scanning...</span>
+        <div class="readonly-pill">Read-Only Mode: Original files are never edited</div>
+      </div>
     </header>
 
     <div id="statusBar" class="status-bar"></div>
 
-    <!-- Effortless Document Input (no role question upfront) -->
+    <!-- Effortless Document Input -->
     <section class="card">
       <div id="dropZone" class="drop-zone">
         <div class="drop-zone-content">
@@ -35,7 +38,7 @@
       <div id="quickLocations" class="quick-pills" style="margin-top:14px;"></div>
 
       <div class="row">
-        <input id="folderInput" type="text" class="grow" placeholder="Enter or pick a folder path..." />
+        <input id="folderInput" type="text" class="grow" placeholder="Enter or pick a folder path (press Enter to scan)..." />
         <button id="browseBtn" type="button">Browse Folder</button>
         <button id="scanBtn" type="button">Scan Folder</button>
         <button id="advancedSettingsBtn" type="button">Advanced Settings</button>
@@ -46,7 +49,7 @@
           <input type="checkbox" id="recursiveToggle" />
           Include subfolders
         </label>
-        <span class="muted">Works for any role automatically — no manual role setup required.</span>
+        <span class="muted">Works automatically for any role — no manual role setup required.</span>
       </div>
 
       <div id="browserBox" class="browser-box" style="display:none;">
@@ -69,6 +72,18 @@
       </div>
     </section>
 
+    <!-- Lawyer Case Character Sketches (auto-shown for legal cases) -->
+    <section id="characterSketchesSection" class="card" style="display:none;">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Case Character Sketches</h2>
+          <div class="muted">Read-only summary of people, roles, and key mentions extracted from your case files</div>
+        </div>
+        <button id="toggleSketchesBtn" type="button" class="small">Collapse</button>
+      </div>
+      <div id="characterSketchesGrid" class="sketches-grid"></div>
+    </section>
+
     <!-- Collapsible Advanced Settings (hidden by default) -->
     <section id="advancedSection" class="card" style="display:none;">
       <div class="card-header">
@@ -81,9 +96,12 @@
       <div id="tiersGrid" class="tiers-grid"></div>
     </section>
 
-    <!-- Organized Results -->
+    <!-- Organized Collapsible Grouped View -->
     <section class="card">
       <div class="card-header">
+        <div class="row">
+          <button id="toggleAllGroupsBtn" type="button" class="small">Collapse All</button>
+        </div>
         <div class="row">
           <button id="downloadJsonBtn" type="button">Download JSON</button>
           <button id="saveIndexBtn" type="button" class="primary">Save organized-index.json</button>
@@ -92,27 +110,12 @@
 
       <div id="summaryGrid" class="summary-grid"></div>
 
-      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+      <div class="row" style="justify-content:space-between; margin-bottom:14px;">
         <div id="filterTabs" class="filter-tabs"></div>
-        <input id="searchInput" type="text" placeholder="Search heading, file, or keyword..." style="min-width:220px;" />
+        <input id="searchInput" type="text" placeholder="Search heading, concept, character, or keyword..." style="min-width:250px;" />
       </div>
 
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Include</th>
-              <th>Auto-Scanned Heading &amp; File</th>
-              <th>Type</th>
-              <th>Importance</th>
-              <th>Adjust Priority</th>
-              <th>Matched Reasons</th>
-              <th>Size / Modified</th>
-            </tr>
-          </thead>
-          <tbody id="resultsBody"></tbody>
-        </table>
-      </div>
+      <div id="groupedResults" class="grouped-results"></div>
     </section>
   </div>
 

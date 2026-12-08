@@ -34,6 +34,7 @@ const STOP_WORDS = new Set([
   "txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "json", "html", "htm", "md",
   "png", "jpg", "jpeg", "gif", "svg", "zip", "file", "files", "document", "documents",
   "folder", "folders", "page", "pages", "new", "use", "using", "used", "date", "name",
+  "concept", "topic", "chapter", "complete", "regarding",
 ]);
 
 /**
@@ -555,6 +556,230 @@ function extractDocumentHeading(name, content, isDirectory) {
 }
 
 /**
+ * Extracts the study concept/topic a student document focuses on, strictly read-only.
+ * @param {string} name
+ * @param {string | null} content
+ * @param {string} generatedHeading
+ * @param {boolean} isDirectory
+ * @returns {string | null}
+ */
+function extractConceptSubheading(name, content, generatedHeading, isDirectory) {
+  const normalizedMain = (generatedHeading || "").trim().toLowerCase();
+
+  if (!isDirectory && content) {
+    const htmlSubMatch = content.match(/<h[23][^>]*>([^<\r\n]+)<\/h[23]>/i);
+    if (htmlSubMatch && htmlSubMatch[1].trim()) {
+      const candidate = htmlSubMatch[1].trim().slice(0, 80);
+      if (candidate.toLowerCase() !== normalizedMain) {
+        return candidate;
+      }
+    }
+
+    const lines = content.split(/\r?\n/);
+    for (const rawLine of lines.slice(0, 40)) {
+      const line = rawLine.trim();
+      if (!line) {
+        continue;
+      }
+
+      const labeledConcept = line.match(
+        /^(?:concept|topic|chapter|unit|subject|module|lesson|course|focus)\s*:\s*(.+)$/i
+      );
+      if (labeledConcept && labeledConcept[1].trim()) {
+        const candidate = labeledConcept[1].trim().slice(0, 80);
+        if (candidate.toLowerCase() !== normalizedMain) {
+          return candidate;
+        }
+      }
+
+      const subHeading = line.match(/^#{2,3}\s+(.+)$/);
+      if (subHeading && subHeading[1].trim()) {
+        const candidate = subHeading[1].trim().slice(0, 80);
+        if (candidate.toLowerCase() !== normalizedMain) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  const terms = extractDomainTerms([{ name, content }], 4).filter(
+    (term) => !normalizedMain.includes(term.toLowerCase())
+  );
+  if (terms.length > 0) {
+    return terms.slice(0, 3).map(formatTopicLabel).join(" · ");
+  }
+
+  return isDirectory ? null : generatedHeading;
+}
+
+const NON_PERSON_PHRASES = new Set([
+  "supreme court", "high court", "district court", "trial court", "appeals court",
+  "united states", "new york", "los angeles", "san francisco", "case no",
+  "exhibit a", "exhibit b", "exhibit c", "section one", "article one",
+  "dear sir", "dear madam", "best regards", "sincerely yours", "all rights",
+  "last updated", "read only", "table of contents",
+]);
+
+const ROLE_PATTERNS = [
+  { regex: /^(?:plaintiff|claimant|complainant|petitioner|appellant)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Plaintiff / Petitioner" },
+  { regex: /^(?:defendant|respondent|accused|appellee)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Defendant / Respondent" },
+  { regex: /^(?:witness|deponent|affiant)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Witness" },
+  { regex: /^(?:client)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Client" },
+  { regex: /^(?:counsel|attorney|lawyer|advocate)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Counsel" },
+  { regex: /^(?:judge|justice|magistrate)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Judge" },
+  { regex: /^(?:expert)\s*:\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,3})/i, role: "Expert" },
+];
+
+const LEGAL_ACTION_VERBS = /\b(?:testified|stated|alleged|claimed|signed|filed|submitted|witnessed|represented|executed|breached|agreed|confirmed|denied|reported|owed|paid|served)\b/i;
+
+/**
+ * Cleans and validates a candidate person/party name for case character sketches.
+ * @param {string} rawName
+ * @returns {string | null}
+ */
+function normalizeCharacterName(rawName) {
+  const cleaned = String(rawName || "")
+    .replace(/^(?:Mr\.|Ms\.|Mrs\.|Dr\.|Hon\.|Adv\.|Atty\.)\s+/i, "")
+    .replace(/[.,;:!?()[\]"]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (cleaned.length < 3 || cleaned.length > 48) {
+    return null;
+  }
+  if (NON_PERSON_PHRASES.has(cleaned.toLowerCase())) {
+    return null;
+  }
+  if (/\d/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Builds read-only case character sketches across legal documents, summarizing
+ * detected roles and key facts/mentions per character.
+ * @param {Array<object>} rawItems
+ * @returns {{ sketches: Array<object>, charactersByPath: Map<string, Array<string>> }}
+ */
+function buildCaseCharacterSketches(rawItems) {
+  const characterMap = new Map();
+  const charactersByPath = new Map();
+
+  function registerCharacter(rawName, role, sourcePath, factLine) {
+    const name = normalizeCharacterName(rawName);
+    if (!name) {
+      return;
+    }
+
+    const key = name.toLowerCase();
+    const existing = characterMap.get(key) || {
+      name,
+      role: role || "Party / Mentioned",
+      mentions: 0,
+      sources: [],
+      facts: [],
+    };
+
+    if (role && existing.role === "Party / Mentioned") {
+      existing.role = role;
+    }
+    existing.mentions += 1;
+
+    if (sourcePath && !existing.sources.includes(sourcePath)) {
+      existing.sources.push(sourcePath);
+    }
+
+    if (factLine) {
+      const compactFact = factLine.replace(/\s+/g, " ").trim().slice(0, 180);
+      if (compactFact.length >= 12 && !existing.facts.includes(compactFact) && existing.facts.length < 3) {
+        existing.facts.push(compactFact);
+      }
+    }
+
+    characterMap.set(key, existing);
+
+    if (sourcePath) {
+      const list = charactersByPath.get(sourcePath) || [];
+      if (!list.includes(existing.name)) {
+        list.push(existing.name);
+      }
+      charactersByPath.set(sourcePath, list);
+    }
+  }
+
+  for (const item of rawItems) {
+    if (!item.content) {
+      continue;
+    }
+
+    const lines = item.content.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        continue;
+      }
+
+      for (const { regex, role } of ROLE_PATTERNS) {
+        const match = line.match(regex);
+        if (match && match[1]) {
+          registerCharacter(match[1], role, item.relativePath, line);
+        }
+      }
+
+      const captionMatch = line.match(
+        /\b([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,2})\s+(?:v\.|vs\.)\s+([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,2})\b/
+      );
+      if (captionMatch) {
+        registerCharacter(captionMatch[1], "Plaintiff / Petitioner", item.relativePath, line);
+        registerCharacter(captionMatch[2], "Defendant / Respondent", item.relativePath, line);
+      }
+
+      const titledRegex = /\b(?:Mr\.|Ms\.|Mrs\.|Dr\.|Hon\.|Judge|Justice|Adv\.|Atty\.)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/g;
+      let titledMatch;
+      while ((titledMatch = titledRegex.exec(line)) !== null) {
+        const prefix = titledMatch[0].toLowerCase();
+        const role = prefix.startsWith("judge") || prefix.startsWith("justice") || prefix.startsWith("hon.")
+          ? "Judge"
+          : (prefix.startsWith("adv.") || prefix.startsWith("atty.") ? "Counsel" : "Party / Mentioned");
+        registerCharacter(titledMatch[1], role, item.relativePath, line);
+      }
+    }
+
+    const sentences = item.content.split(/(?<=[.!?])\s+|\r?\n/);
+    for (const sentence of sentences) {
+      const cleanSentence = sentence.trim();
+      if (cleanSentence.length < 15) {
+        continue;
+      }
+
+      for (const entry of characterMap.values()) {
+        if (entry.facts.length >= 3) {
+          continue;
+        }
+        const namePattern = buildKeywordRegex(entry.name);
+        if (namePattern.test(cleanSentence)) {
+          registerCharacter(entry.name, null, item.relativePath, cleanSentence);
+        }
+      }
+
+      if (LEGAL_ACTION_VERBS.test(cleanSentence)) {
+        const namedMatches = cleanSentence.match(/\b[A-Z][a-z]{1,18}\s+[A-Z][a-z]{1,18}\b/g) || [];
+        for (const candidate of namedMatches) {
+          registerCharacter(candidate, "Party / Mentioned", item.relativePath, cleanSentence);
+        }
+      }
+    }
+  }
+
+  const sketches = Array.from(characterMap.values()).sort(
+    (a, b) => (b.mentions - a.mentions) || a.name.localeCompare(b.name)
+  );
+
+  return { sketches, charactersByPath };
+}
+
+/**
  * Evaluates an item's name and optional text content against configured tiers
  * without modifying any source data.
  * @param {string} name
@@ -913,10 +1138,22 @@ function finalizeOrganizedIndex(rawItems, locationLabel, options = {}) {
     }
   }
 
+  const isLawyerRole = activeRoleProfile.id === "lawyer";
+  const isStudentRole = activeRoleProfile.id === "student";
+  const caseSketchResult = isLawyerRole
+    ? buildCaseCharacterSketches(rawItems)
+    : { sketches: [], charactersByPath: new Map() };
+
   const items = rawItems.map((entry) => {
     const isDirectory = entry.type === "directory";
     const evaluation = evaluateImportance(entry.name, entry.content, activeRoleProfile.tiers);
     const headingInfo = extractDocumentHeading(entry.name, entry.content, isDirectory);
+    const conceptSubheading = isStudentRole
+      ? extractConceptSubheading(entry.name, entry.content, headingInfo.heading, isDirectory)
+      : null;
+    const mentionedCharacters = isLawyerRole
+      ? (caseSketchResult.charactersByPath.get(entry.relativePath) || [])
+      : [];
     const manualTier = overrides[entry.relativePath];
     const hasValidOverride = TIER_RANK.has(manualTier);
     const finalImportance = hasValidOverride ? manualTier : evaluation.importance;
@@ -925,6 +1162,8 @@ function finalizeOrganizedIndex(rawItems, locationLabel, options = {}) {
       name: entry.name,
       generatedHeading: headingInfo.heading,
       headingSource: headingInfo.source,
+      conceptSubheading,
+      mentionedCharacters,
       relativePath: entry.relativePath,
       type: entry.type,
       path: entry.path,
@@ -957,6 +1196,7 @@ function finalizeOrganizedIndex(rawItems, locationLabel, options = {}) {
     directory: locationLabel,
     role: activeRoleProfile.id,
     detectedRole: activeRoleProfile,
+    characterSketches: caseSketchResult.sketches,
     recursive: Boolean(options.recursive),
     totalItems: items.length,
     summary: {
